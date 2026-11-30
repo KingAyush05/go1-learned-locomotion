@@ -1,0 +1,1333 @@
+diff --git a/rss2025/mujoco_playground/_src/locomotion/__init__.py b/rss2025/mujoco_playground/_src/locomotion/__init__.py
+index 9e4fe7f..d26b355 100644
+--- a/rss2025/mujoco_playground/_src/locomotion/__init__.py
++++ b/rss2025/mujoco_playground/_src/locomotion/__init__.py
+@@ -30,6 +30,7 @@ from mujoco_playground._src.locomotion.g1 import joystick as g1_joystick
+ from mujoco_playground._src.locomotion.g1 import randomize as g1_randomize
+ from mujoco_playground._src.locomotion.go1 import getup as go1_getup
+ from mujoco_playground._src.locomotion.go1 import handstand as go1_handstand
++from mujoco_playground._src.locomotion.go1 import combined as go1_combined
+ from mujoco_playground._src.locomotion.go1 import joystick as go1_joystick
+ from mujoco_playground._src.locomotion.go1 import randomize as go1_randomize
+ from mujoco_playground._src.locomotion.h1 import inplace_gait_tracking as h1_inplace_gait_tracking
+@@ -65,6 +66,10 @@ _envs = {
+     "Go1JoystickRoughTerrain": functools.partial(
+         go1_joystick.Joystick, task="rough_terrain"
+     ),
++    "Go1JoystickTerrainMix": functools.partial(
++        go1_joystick.Joystick, task="terrain_mix"
++    ),
++    "Go1JoystickCombined": go1_combined.Combined,
+     "Go1Getup": go1_getup.Getup,
+     "Go1Handstand": go1_handstand.Handstand,
+     "Go1Footstand": go1_handstand.Footstand,
+@@ -99,6 +104,8 @@ _cfgs = {
+     "G1JoystickRoughTerrain": g1_joystick.default_config,
+     "Go1JoystickFlatTerrain": go1_joystick.default_config,
+     "Go1JoystickRoughTerrain": go1_joystick.default_config,
++    "Go1JoystickTerrainMix": go1_joystick.default_config,
++    "Go1JoystickCombined": go1_joystick.default_config,
+     "Go1Getup": go1_getup.default_config,
+     "Go1Handstand": go1_handstand.default_config,
+     "Go1Footstand": go1_handstand.default_config,
+@@ -123,6 +130,8 @@ _randomizer = {
+     "G1JoystickRoughTerrain": g1_randomize.domain_randomize,
+     "Go1JoystickFlatTerrain": go1_randomize.domain_randomize,
+     "Go1JoystickRoughTerrain": go1_randomize.domain_randomize,
++    "Go1JoystickTerrainMix": go1_randomize.domain_randomize,
++    "Go1JoystickCombined": go1_randomize.domain_randomize_combined,
+     "Go1Getup": go1_randomize.domain_randomize,
+     "Go1Handstand": go1_randomize.domain_randomize,
+     "Go1Footstand": go1_randomize.domain_randomize,
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/base.py b/rss2025/mujoco_playground/_src/locomotion/go1/base.py
+index 4c24d65..d117461 100644
+--- a/rss2025/mujoco_playground/_src/locomotion/go1/base.py
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/base.py
+@@ -49,9 +49,7 @@ class Go1Env(mjx_env.MjxEnv):
+     super().__init__(config, config_overrides)
+ 
+     self._model_assets = get_assets()
+-    self._mj_model = mujoco.MjModel.from_xml_string(
+-        epath.Path(xml_path).read_text(), assets=self._model_assets
+-    )
++    self._mj_model = self._load_mj_model(xml_path)
+     self._mj_model.opt.timestep = self._config.sim_dt
+     self._mj_model.opt.ccd_iterations = 20
+ 
+@@ -64,6 +62,12 @@ class Go1Env(mjx_env.MjxEnv):
+     self._mj_model.vis.global_.offwidth = 3840
+     self._mj_model.vis.global_.offheight = 2160
+ 
++    # Joystick terrain mix fills the heightfield before the model is copied
++    # onto the device. Other Go1 tasks do not define this hook.
++    prepare = getattr(self, "_prepare_mj_model", None)
++    if prepare is not None:
++      prepare(self._mj_model)
++
+     self._mjx_model = mjx_env.put_model(
+         self._mj_model, impl=self._config.impl
+     )
+@@ -76,6 +80,12 @@ class Go1Env(mjx_env.MjxEnv):
+         for geom in consts.FEET_GEOMS
+     ]
+ 
++  def _load_mj_model(self, xml_path: str) -> mujoco.MjModel:
++    """Compile the task XML."""
++    return mujoco.MjModel.from_xml_string(
++        epath.Path(xml_path).read_text(), assets=self._model_assets
++    )
++
+   # Sensor readings.
+ 
+   def get_upvector(self, data: mjx.Data) -> jax.Array:
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/go1_constants.py b/rss2025/mujoco_playground/_src/locomotion/go1/go1_constants.py
+index 0700859..93a6e07 100644
+--- a/rss2025/mujoco_playground/_src/locomotion/go1/go1_constants.py
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/go1_constants.py
+@@ -25,6 +25,15 @@ FEET_ONLY_FLAT_TERRAIN_XML = (
+ FEET_ONLY_ROUGH_TERRAIN_XML = (
+     ROOT_PATH / "xmls" / "scene_mjx_feetonly_rough_terrain.xml"
+ )
++FEET_ONLY_STAIRS_XML = (
++    ROOT_PATH / "xmls" / "scene_mjx_feetonly_stairs.xml"
++)
++FEET_ONLY_TERRAIN_MIX_XML = (
++    ROOT_PATH / "xmls" / "scene_mjx_feetonly_terrain_mix.xml"
++)
++FEET_ONLY_COMBINED_XML = (
++    ROOT_PATH / "xmls" / "scene_mjx_feetonly_combined.xml"
++)
+ FULL_FLAT_TERRAIN_XML = ROOT_PATH / "xmls" / "scene_mjx_flat_terrain.xml"
+ FULL_COLLISIONS_FLAT_TERRAIN_XML = (
+     ROOT_PATH / "xmls" / "scene_mjx_fullcollisions_flat_terrain.xml"
+@@ -35,6 +44,10 @@ def task_to_xml(task_name: str) -> epath.Path:
+   return {
+       "flat_terrain": FEET_ONLY_FLAT_TERRAIN_XML,
+       "rough_terrain": FEET_ONLY_ROUGH_TERRAIN_XML,
++      # The stairs scene already existed. The mix task reads its tread.
++      "stairs": FEET_ONLY_STAIRS_XML,
++      "terrain_mix": FEET_ONLY_TERRAIN_MIX_XML,
++      "combined": FEET_ONLY_COMBINED_XML,
+   }[task_name]
+ 
+ 
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/joystick.py b/rss2025/mujoco_playground/_src/locomotion/go1/joystick.py
+index 5986ab3..e83c52b 100644
+--- a/rss2025/mujoco_playground/_src/locomotion/go1/joystick.py
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/joystick.py
+@@ -14,11 +14,13 @@
+ 
+ """Joystick task for Go1."""
+ 
++import copy
+ from typing import Any, Dict, Optional, Union
+ 
+ import jax
+ import jax.numpy as jp
+ from ml_collections import config_dict
++import mujoco
+ from mujoco import mjx
+ from mujoco.mjx._src import math
+ import numpy as np
+@@ -27,6 +29,104 @@ from mujoco_playground._src import mjx_env
+ from mujoco_playground._src.locomotion.go1 import base as go1_base
+ from mujoco_playground._src.locomotion.go1 import go1_constants as consts
+ 
++# One checker floor, 12 m by 10 m. The robot stands at the origin facing +x.
++# Stairs are ahead, the slope is to the left, and the bump patch is to the right.
++_FLOOR_RX = 6.0
++_FLOOR_RY = 5.0
++_FLOOR_RES = 0.05
++_FLOOR_NCOL = int(round(2.0 * _FLOOR_RX / _FLOOR_RES)) + 1
++_FLOOR_NROW = int(round(2.0 * _FLOOR_RY / _FLOOR_RES)) + 1
++_TREAD_M = 0.2
++_RISE_M = 0.02
++_N_STEPS = 6
++_STAIR_WIDTH = 1.0
++_STAIR_X0 = 1.5
++_SLOPE_DEG = 5.0
++_SLOPE_LEN = 2.0
++_SLOPE_WIDTH = 1.0
++_SLOPE_X0 = -1.0
++_SLOPE_Y0 = 1.5
++_BUMP_SIZE = 1.0
++_BUMP_CX = 0.0
++_BUMP_CY = -2.0
++_BUMP_MAX_M = 0.05
++_SLOPE_ANGLES_DEG = (5.0, 10.0, 15.0, 20.0, 25.0)
++_TRACK_SUCCESS = 0.6
++_TRACK_FAIL = 0.35
++_N_LEVELS = len(_SLOPE_ANGLES_DEG)
++# Kept so an old caller can still pass a name. Placement is always the origin.
++_PINNED_TERRAIN_TYPE = {
++    "flat": 0,
++    "bumps": 1,
++    "slope": 2,
++    "stairs": 3,
++}
++
++
++def _build_terrain_mix(mj_model: mujoco.MjModel) -> Dict[str, np.ndarray]:
++  """Fill one small floor: a stair flight, a 5° slope, and a 5 cm bump patch."""
++  nrow = int(mj_model.hfield_nrow[0])
++  ncol = int(mj_model.hfield_ncol[0])
++  if nrow != _FLOOR_NROW or ncol != _FLOOR_NCOL:
++    raise RuntimeError(
++        f"Mix hfield is {nrow}x{ncol}, expected {_FLOOR_NROW}x{_FLOOR_NCOL}."
++    )
++
++  rough = mujoco.MjModel.from_xml_string(
++      consts.FEET_ONLY_ROUGH_TERRAIN_XML.read_text(),
++      assets=go1_base.get_assets(),
++  )
++  bump = np.asarray(rough.hfield_data, dtype=np.float32).reshape(
++      int(rough.hfield_nrow[0]), int(rough.hfield_ncol[0])
++  )
++  bump_m = bump * float(rough.hfield_size[0, 2])
++
++  xs = np.linspace(-_FLOOR_RX, _FLOOR_RX, ncol, dtype=np.float32)
++  ys = np.linspace(-_FLOOR_RY, _FLOOR_RY, nrow, dtype=np.float32)
++  x_grid, y_grid = np.meshgrid(xs, ys)
++  height = np.zeros((nrow, ncol), dtype=np.float32)
++
++  stair_x1 = _STAIR_X0 + _N_STEPS * _TREAD_M
++  stair = (
++      (x_grid >= _STAIR_X0)
++      & (x_grid < stair_x1)
++      & (np.abs(y_grid) <= _STAIR_WIDTH / 2.0)
++  )
++  step = np.floor((x_grid - _STAIR_X0) / _TREAD_M)
++  height[stair] = (step[stair] + 1.0) * _RISE_M
++
++  slope = (
++      (x_grid >= _SLOPE_X0)
++      & (x_grid <= _SLOPE_X0 + _SLOPE_LEN)
++      & (y_grid >= _SLOPE_Y0)
++      & (y_grid <= _SLOPE_Y0 + _SLOPE_WIDTH)
++  )
++  height[slope] = (x_grid[slope] - _SLOPE_X0) * np.tan(np.deg2rad(_SLOPE_DEG))
++
++  bump_mask = (
++      (np.abs(x_grid - _BUMP_CX) <= _BUMP_SIZE / 2.0)
++      & (np.abs(y_grid - _BUMP_CY) <= _BUMP_SIZE / 2.0)
++  )
++  u = (x_grid[bump_mask] - (_BUMP_CX - _BUMP_SIZE / 2.0)) / _BUMP_SIZE
++  v = (y_grid[bump_mask] - (_BUMP_CY - _BUMP_SIZE / 2.0)) / _BUMP_SIZE
++  bump_col = np.clip(
++      np.rint(u * (bump.shape[1] - 1)).astype(np.int32), 0, bump.shape[1] - 1
++  )
++  bump_row = np.clip(
++      np.rint(v * (bump.shape[0] - 1)).astype(np.int32), 0, bump.shape[0] - 1
++  )
++  height[bump_mask] = np.clip(bump_m[bump_row, bump_col], 0.0, _BUMP_MAX_M)
++
++  elev = float(mj_model.hfield_size[0, 2])
++  if elev <= 0.0:
++    raise RuntimeError("Mix hfield elevation must be positive.")
++  if float(height.max()) > elev:
++    raise RuntimeError(
++        f"Terrain height {float(height.max()):.3f} m exceeds the hfield."
++    )
++  mj_model.hfield_data[:] = height.reshape(-1) / elev
++  return {"height_m": height}
++
+ 
+ def default_config() -> config_dict.ConfigDict:
+   return config_dict.create(
+@@ -57,6 +157,10 @@ def default_config() -> config_dict.ConfigDict:
+               # Base reward.
+               lin_vel_z=-0.5,
+               ang_vel_xy=-0.05,
++              # Ayush: yaw-rate penalty, only when the yaw command is ~0.
++              # Weight -50, raised from -0.05 so the penalty still matters
++              # after the reward sum is clipped at 0.
++              yaw_rate=-50,
+               orientation=-5.0,
+               # Other.
+               dof_pos_limits=-1.0,
+@@ -78,7 +182,10 @@ def default_config() -> config_dict.ConfigDict:
+           max_foot_height=0.1,
+       ),
+       pert_config=config_dict.create(
+-          enable=False,
++          # Ayush: push recovery. This kick was already in the file, only off.
++          # Direction is horizontal. One speed and one gap are drawn per
++          # episode from the ranges below. Not trained yet.
++          enable=True,
+           velocity_kick=[0.0, 3.0],
+           kick_durations=[0.05, 0.2],
+           kick_wait_times=[1.0, 3.0],
+@@ -104,9 +211,19 @@ class Joystick(go1_base.Go1Env):
+       config: config_dict.ConfigDict = default_config(),
+       config_overrides: Optional[Dict[str, Union[str, int, list[Any]]]] = None,
+   ):
++    self._terrain_mix = task == "terrain_mix"
++    # Brax caches the first pose unless this is set. The wrapper reads it.
++    self.needs_full_reset = self._terrain_mix
+     if task.startswith("rough"):
+       config.naconmax = 8 * 8192
+       config.njmax = 12 + 48
++    elif self._terrain_mix:
++      # Copy so the shared flat/rough default keeps its contact limits
++      # and its push kicks.
++      config = copy.deepcopy(config)
++      config.naconmax = 8 * 8192
++      config.njmax = 12 + 48
++      config.pert_config.enable = False
+     super().__init__(
+         xml_path=consts.task_to_xml(task).as_posix(),
+         config=config,
+@@ -114,6 +231,14 @@ class Joystick(go1_base.Go1Env):
+     )
+     self._post_init()
+ 
++  def _prepare_mj_model(self, mj_model: mujoco.MjModel) -> None:
++    if not self._terrain_mix:
++      return
++    built = _build_terrain_mix(mj_model)
++    self._terrain_m = jp.asarray(built["height_m"])
++    self._mix_ncol = int(built["height_m"].shape[1])
++    self._mix_nrow = int(built["height_m"].shape[0])
++
+   def _post_init(self) -> None:
+     self._init_q = jp.array(self._mj_model.keyframe("home").qpos)
+     self._default_pose = jp.array(self._mj_model.keyframe("home").qpos[7:])
+@@ -146,8 +271,65 @@ class Joystick(go1_base.Go1Env):
+ 
+     self._cmd_a = jp.array(self._config.command_config.a)
+     self._cmd_b = jp.array(self._config.command_config.b)
++    # Torso height of the home keyframe. On the mix field this is the
++    # clearance added on top of the tile height.
++    self._spawn_z = self._init_q[2] + 0.01
++
++  def _terrain_z(self, x: jax.Array, y: jax.Array) -> jax.Array:
++    col = (x + _FLOOR_RX) / (2.0 * _FLOOR_RX) * (self._mix_ncol - 1)
++    row = (y + _FLOOR_RY) / (2.0 * _FLOOR_RY) * (self._mix_nrow - 1)
++    col_i = jp.clip(jp.rint(col), 0, self._mix_ncol - 1).astype(jp.int32)
++    row_i = jp.clip(jp.rint(row), 0, self._mix_nrow - 1).astype(jp.int32)
++    return self._terrain_m[row_i, col_i]
++
++  def place_terrain_mix(
++      self,
++      state: mjx_env.State,
++      level: jax.Array,
++      rng: jax.Array,
++      pinned: Optional[str] = None,
++  ) -> mjx_env.State:
++    """Stand on the open floor at the origin, facing +x. One map, no tile pick."""
++    del level, pinned
++    xy = jp.zeros((2,))
++    z = self._terrain_z(xy[0], xy[1]) + self._spawn_z
++    qpos = state.data.qpos.at[0:3].set(jp.array([xy[0], xy[1], z]))
++    qpos = qpos.at[3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
++    data = mjx.forward(self.mjx_model, state.data.replace(qpos=qpos))
++    state.info["terrain_type"] = jp.array(0, dtype=jp.int32)
++    state.info["terrain_level_spawn"] = jp.array(0, dtype=jp.int32)
++    state.info["rng"] = rng
++    if "terrain_type" in state.metrics:
++      state.metrics["terrain_type"] = jp.zeros(())
++      state.metrics["terrain_level"] = jp.zeros(())
++    obs = self._get_obs(data, state.info)
++    return state.replace(data=data, obs=obs)  # pyrefly: ignore[missing-attribute]
++
++  def _wrap_in_tile(self, state: mjx_env.State) -> mjx_env.State:
++    """The floor is one map. Walking off a feature stays on that floor."""
++    return state
+ 
+-  def reset(self, rng: jax.Array) -> mjx_env.State:
++  def _update_terrain_curriculum(
++      self, info: dict[str, Any], tracking_lin: jax.Array, fell: jax.Array
++  ) -> None:
++    info["track_sum"] = info["track_sum"] + tracking_lin
++    info["track_count"] = info["track_count"] + 1.0
++    steps = info["steps"] if "steps" in info else jp.zeros(())
++    timeout = steps >= (self._config.episode_length - 1)
++    ending = fell | timeout
++    mean = info["track_sum"] / jp.maximum(info["track_count"], 1.0)
++    variable = info["terrain_type"] >= 2
++    success = ending & variable & (~fell) & (mean >= _TRACK_SUCCESS)
++    fail = ending & variable & (fell | (mean < _TRACK_FAIL))
++    delta = success.astype(jp.int32) - fail.astype(jp.int32)
++    level = info["AutoResetWrapper_preserve_info"]["terrain_level"]
++    info["AutoResetWrapper_preserve_info"]["terrain_level"] = jp.where(
++        ending, jp.clip(level + delta, 0, _N_LEVELS - 1), level
++    )
++
++  def reset(
++      self, rng: jax.Array, terrain_type: Optional[str] = None
++  ) -> mjx_env.State:
+     qpos = self._init_q
+     qvel = jp.zeros(self.mjx_model.nv)
+ 
+@@ -227,15 +409,45 @@ class Joystick(go1_base.Go1Env):
+         "pert_dir": jp.zeros(3),
+         "pert_mag": pert_mag,
+     }
++    if self._terrain_mix:
++      info["terrain_type"] = jp.array(0, dtype=jp.int32)
++      info["terrain_level_spawn"] = jp.array(0, dtype=jp.int32)
++      info["track_sum"] = jp.array(0.0)
++      info["track_count"] = jp.array(0.0)
++      # Survives Brax's full reset. The wrapper copies this dict across episodes.
++      info["AutoResetWrapper_preserve_info"] = {
++          "terrain_level": jp.array(0, dtype=jp.int32),
++      }
+ 
+     metrics = {}
+     for k in self._config.reward_config.scales.keys():
+       metrics[f"reward/{k}"] = jp.zeros(())
+     metrics["swing_peak"] = jp.zeros(())
++    if self._terrain_mix:
++      metrics["terrain_type"] = jp.zeros(())
++      metrics["terrain_level"] = jp.zeros(())
+ 
+     obs = self._get_obs(data, info)
+     reward, done = jp.zeros(2)
+-    return mjx_env.State(data, obs, reward, done, metrics, info)
++    state = mjx_env.State(data, obs, reward, done, metrics, info)
++    if self._terrain_mix:
++      rng, key = jax.random.split(state.info["rng"])
++      state.info["rng"] = rng
++      if terrain_type is None:
++        state = self.place_terrain_mix(state, jp.array(0, dtype=jp.int32), key)
++      else:
++        if terrain_type not in _PINNED_TERRAIN_TYPE:
++          raise ValueError(
++              "terrain_type must be flat, bumps, slope, or stairs, "
++              f"got {terrain_type!r}."
++          )
++        state = self.place_terrain_mix(
++            state,
++            jp.array(0, dtype=jp.int32),
++            key,
++            pinned=terrain_type,
++        )
++    return state
+ 
+   # def _reset_if_outside_bounds(self, state: mjx_env.State) -> mjx_env.State:
+   #   qpos = state.data.qpos
+@@ -246,11 +458,26 @@ class Joystick(go1_base.Go1Env):
+   #   return state
+ 
+   def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:
++    if self._terrain_mix:
++      state = self._wrap_in_tile(state)
+     if self._config.pert_config.enable:
+       state = self._maybe_apply_perturbation(state)
+     # state = self._reset_if_outside_bounds(state)
+ 
+-    motor_targets = self._default_pose + action * self._config.action_scale
++    # Combined draws act_delay at reset. Other Go1 tasks do not have the key,
++    # so their motor target stays the action from this step.
++    motor_action = action
++    if "act_delay" in state.info:
++      motor_action = jp.where(
++          state.info["act_delay"] <= 0,
++          action,
++          jp.where(
++              state.info["act_delay"] == 1,
++              state.info["last_act"],
++              state.info["last_last_act"],
++          ),
++      )
++    motor_targets = self._default_pose + motor_action * self._config.action_scale
+     data = mjx_env.step(
+         self.mjx_model, state.data, motor_targets, self.n_substeps
+     )
+@@ -272,6 +499,8 @@ class Joystick(go1_base.Go1Env):
+     rewards = self._get_reward(
+         data, action, state.info, state.metrics, done, first_contact, contact
+     )
++    if self._terrain_mix:
++      self._update_terrain_curriculum(state.info, rewards["tracking_lin_vel"], done)
+     rewards = {
+         k: v * self._config.reward_config.scales[k] for k, v in rewards.items()
+     }
+@@ -297,6 +526,13 @@ class Joystick(go1_base.Go1Env):
+     for k, v in rewards.items():
+       state.metrics[f"reward/{k}"] = v
+     state.metrics["swing_peak"] = jp.mean(state.info["swing_peak"])
++    if self._terrain_mix:
++      state.metrics["terrain_type"] = state.info["terrain_type"].astype(
++          reward.dtype
++      )
++      state.metrics["terrain_level"] = state.info["terrain_level_spawn"].astype(
++          reward.dtype
++      )
+ 
+     done = done.astype(reward.dtype)
+     state = state.replace(  # pyrefly: ignore[missing-attribute]
+@@ -412,6 +648,10 @@ class Joystick(go1_base.Go1Env):
+         ),
+         "lin_vel_z": self._cost_lin_vel_z(self.get_global_linvel(data)),
+         "ang_vel_xy": self._cost_ang_vel_xy(self.get_global_angvel(data)),
++        # Ayush: gyro z is the yaw rate the tracking term already uses.
++        "yaw_rate": self._cost_yaw_rate(
++            info["command"], self.get_gyro(data)
++        ),
+         "orientation": self._cost_orientation(self.get_upvector(data)),
+         "stand_still": self._cost_stand_still(info["command"], data.qpos[7:]),
+         "termination": self._cost_termination(done),
+@@ -462,6 +702,17 @@ class Joystick(go1_base.Go1Env):
+     # Penalize xy axes base angular velocity.
+     return jp.sum(jp.square(global_angvel[:2]))
+ 
++  def _cost_yaw_rate(
++      self, commands: jax.Array, gyro: jax.Array
++  ) -> jax.Array:
++    # Ayush: penalize yaw rate only when the yaw command is about 0.
++    # 0.01 matches the zero-command tolerance used by stand_still.
++    # The scale in reward_config (-50) is the weight on yaw_rate^2.
++    yaw_cmd = commands[2]
++    yaw_rate = gyro[2]
++    straight = jp.abs(yaw_cmd) < 0.01
++    return jp.square(yaw_rate) * straight
++
+   def _cost_orientation(self, torso_zaxis: jax.Array) -> jax.Array:
+     # Penalize non flat base orientation.
+     return jp.sum(jp.square(torso_zaxis[:2]))
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/randomize.py b/rss2025/mujoco_playground/_src/locomotion/go1/randomize.py
+index a9b1eda..8f2eee6 100644
+--- a/rss2025/mujoco_playground/_src/locomotion/go1/randomize.py
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/randomize.py
+@@ -111,3 +111,175 @@ def domain_randomize(model: mjx.Model, rng: jax.Array):
+   })
+ 
+   return model, in_axes
++
++
++def _combined_ids() -> tuple[int, int]:
++  """Floor geom and trunk body on the combined scene, looked up by name."""
++  import mujoco
++  from mujoco_playground._src.locomotion.go1 import base as go1_base
++  from mujoco_playground._src.locomotion.go1 import go1_constants as consts
++
++  model = mujoco.MjModel.from_xml_string(
++      consts.FEET_ONLY_COMBINED_XML.read_text(), assets=go1_base.get_assets()
++  )
++  return int(model.geom("floor").id), int(model.body("trunk").id)
++
++
++def domain_randomize_combined(
++    model: mjx.Model,
++    rng: jax.Array,
++    *,
++    friction: bool = True,
++    frictionloss: bool = True,
++    armature: bool = True,
++    com: bool = True,
++    mass: bool = True,
++    payload: bool = True,
++    qpos0: bool = True,
++    motor: bool = True,
++):
++  """Same draws as domain_randomize, plus payload, motor scale, and the real floor.
++
++  The shared domain_randomize is not changed. Payload is U(2, 4) kg on the
++  trunk. One scale U(0.9, 1.1) hits Kp, Kd, and the torque limits together.
++
++  Defaults keep every draw, which is Run C. A False switch still consumes the
++  same random key and then puts the nominal value back.
++  """
++  floor_id, torso_id = _combined_ids()
++
++  @jax.vmap
++  def rand_dynamics(rng):
++    rng, key = jax.random.split(rng)
++    geom_friction = model.geom_friction.at[floor_id, 0].set(
++        jax.random.uniform(key, minval=0.4, maxval=1.0)
++    )
++    if not friction:
++      geom_friction = model.geom_friction
++
++    rng, key = jax.random.split(rng)
++    frictionloss_v = model.dof_frictionloss[6:] * jax.random.uniform(
++        key, shape=(12,), minval=0.9, maxval=1.1
++    )
++    dof_frictionloss = model.dof_frictionloss.at[6:].set(frictionloss_v)
++    if not frictionloss:
++      dof_frictionloss = model.dof_frictionloss
++
++    rng, key = jax.random.split(rng)
++    armature_v = model.dof_armature[6:] * jax.random.uniform(
++        key, shape=(12,), minval=1.0, maxval=1.05
++    )
++    dof_armature = model.dof_armature.at[6:].set(armature_v)
++    if not armature:
++      dof_armature = model.dof_armature
++
++    rng, key = jax.random.split(rng)
++    dpos = jax.random.uniform(key, (3,), minval=-0.05, maxval=0.05)
++    body_ipos = model.body_ipos.at[torso_id].set(model.body_ipos[torso_id] + dpos)
++    if not com:
++      body_ipos = model.body_ipos
++
++    rng, key = jax.random.split(rng)
++    dmass = jax.random.uniform(key, shape=(model.nbody,), minval=0.9, maxval=1.1)
++    body_mass = model.body_mass.at[:].set(model.body_mass * dmass)
++    if not mass:
++      body_mass = model.body_mass
++
++    rng, key = jax.random.split(rng)
++    payload_kg = jax.random.uniform(key, minval=2.0, maxval=4.0)
++    if payload:
++      body_mass = body_mass.at[torso_id].set(body_mass[torso_id] + payload_kg)
++
++    rng, key = jax.random.split(rng)
++    qpos0_v = model.qpos0
++    qpos0_v = qpos0_v.at[7:].set(
++        qpos0_v[7:]
++        + jax.random.uniform(key, shape=(12,), minval=-0.05, maxval=0.05)
++    )
++    if not qpos0:
++      qpos0_v = model.qpos0
++
++    rng, key = jax.random.split(rng)
++    motor_scale = jax.random.uniform(key, minval=0.9, maxval=1.1)
++    actuator_gainprm = model.actuator_gainprm.at[:, 0].set(
++        model.actuator_gainprm[:, 0] * motor_scale
++    )
++    actuator_biasprm = model.actuator_biasprm.at[:, 1].set(
++        model.actuator_biasprm[:, 1] * motor_scale
++    )
++    dof_damping = model.dof_damping.at[6:].set(model.dof_damping[6:] * motor_scale)
++    actuator_forcerange = model.actuator_forcerange * motor_scale
++    if not motor:
++      actuator_gainprm = model.actuator_gainprm
++      actuator_biasprm = model.actuator_biasprm
++      dof_damping = model.dof_damping
++      actuator_forcerange = model.actuator_forcerange
++
++    return (
++        geom_friction,
++        body_ipos,
++        body_mass,
++        qpos0_v,
++        dof_frictionloss,
++        dof_armature,
++        actuator_gainprm,
++        actuator_biasprm,
++        dof_damping,
++        actuator_forcerange,
++    )
++
++  (
++      friction,
++      body_ipos,
++      body_mass,
++      qpos0,
++      dof_frictionloss,
++      dof_armature,
++      actuator_gainprm,
++      actuator_biasprm,
++      dof_damping,
++      actuator_forcerange,
++  ) = rand_dynamics(rng)
++
++  in_axes = jax.tree_util.tree_map(lambda x: None, model)
++  in_axes = in_axes.tree_replace({
++      "geom_friction": 0,
++      "body_ipos": 0,
++      "body_mass": 0,
++      "qpos0": 0,
++      "dof_frictionloss": 0,
++      "dof_armature": 0,
++      "actuator_gainprm": 0,
++      "actuator_biasprm": 0,
++      "dof_damping": 0,
++      "actuator_forcerange": 0,
++  })
++  model = model.tree_replace({
++      "geom_friction": friction,
++      "body_ipos": body_ipos,
++      "body_mass": body_mass,
++      "qpos0": qpos0,
++      "dof_frictionloss": dof_frictionloss,
++      "dof_armature": dof_armature,
++      "actuator_gainprm": actuator_gainprm,
++      "actuator_biasprm": actuator_biasprm,
++      "dof_damping": dof_damping,
++      "actuator_forcerange": actuator_forcerange,
++  })
++  return model, in_axes
++
++
++def domain_randomize_combined_friction_only(model: mjx.Model, rng: jax.Array):
++  """Stage 1. Floor friction stays. Payload, mass, CoM, motor, and the rest do not."""
++  return domain_randomize_combined(
++      model,
++      rng,
++      friction=True,
++      frictionloss=False,
++      armature=False,
++      com=False,
++      mass=False,
++      payload=False,
++      qpos0=False,
++      motor=False,
++  )
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_terrain_mix.xml b/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_terrain_mix.xml
+new file mode 100644
+index 0000000..8d40d18
+--- /dev/null
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_terrain_mix.xml
+@@ -0,0 +1,43 @@
++<mujoco model="go1 feet only terrain mix scene">
++  <include file="go1_mjx_feetonly.xml"/>
++
++  <statistic center="0 0 0.1" extent="0.8" meansize="0.04"/>
++
++  <visual>
++    <headlight diffuse=".8 .8 .8" ambient=".2 .2 .2" specular="1 1 1"/>
++    <rgba force="1 0 0 1"/>
++    <global azimuth="120" elevation="-20"/>
++    <map force="0.01"/>
++    <scale forcewidth="0.3" contactwidth="0.5" contactheight="0.2"/>
++    <quality shadowsize="8192"/>
++  </visual>
++
++  <asset>
++    <texture type="skybox" builtin="gradient" rgb1="1 1 1" rgb2="1 1 1" width="800" height="800"/>
++    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="1 1 1" rgb2="1 1 1" markrgb="0 0 0"
++      width="300" height="300"/>
++    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0"/>
++    <!-- One floor, 12 m by 10 m, so the foot sensors (geom2="floor") see the
++         open ground, the short stair flight, the slope, and the bump patch.
++         Heights are filled in code. Elevation 0.25 m. -->
++    <hfield name="terrain" nrow="201" ncol="241" size="6 5 0.25 0.1"/>
++  </asset>
++
++  <worldbody>
++    <geom name="floor" type="hfield" hfield="terrain" material="groundplane" contype="1" conaffinity="0" priority="1"
++      friction="0.6" condim="3"/>
++  </worldbody>
++
++  <include file="sensor_feet.xml"/>
++
++  <keyframe>
++    <key name="home" qpos="
++    0 0 0.278
++    1 0 0 0
++    0.1 0.9 -1.8
++    -0.1 0.9 -1.8
++    0.1 0.9 -1.8
++    -0.1 0.9 -1.8"
++      ctrl="0.1 0.9 -1.8 -0.1 0.9 -1.8 0.1 0.9 -1.8 -0.1 0.9 -1.8"/>
++  </keyframe>
++</mujoco>
+diff --git a/rss2025/mujoco_playground/_src/wrapper.py b/rss2025/mujoco_playground/_src/wrapper.py
+index 0426823..9bef229 100644
+--- a/rss2025/mujoco_playground/_src/wrapper.py
++++ b/rss2025/mujoco_playground/_src/wrapper.py
+@@ -119,6 +119,10 @@ def wrap_for_brax_training(
+   )
+   if defer_rendering:
+     env.defer_rendering()  # pyrefly: ignore[missing-attribute]
++  # Terrain mix samples a new tile every episode. The default autoreset
++  # restores the first cached pose, so this task asks for a full reset.
++  if not full_reset and getattr(env, "needs_full_reset", False):
++    full_reset = True
+   if randomization_fn is None:
+     env = brax_training.VmapWrapper(env)  # pyrefly: ignore[bad-argument-type, bad-assignment]
+   else:
+@@ -219,6 +223,32 @@ class BraxAutoResetWrapper(Wrapper):
+     )
+     state = self.env.step(state, action)
+ 
++    # The mix task updates its level during the step that ends the episode.
++    # Place the next episode after that update, on the tile for the new level.
++    if (
++        self._full_reset
++        and reset_state is not None
++        and getattr(self.unwrapped, "needs_full_reset", False)
++    ):
++      preserve = state.info[f"{self._info_key}_preserve_info"]
++      level = preserve["terrain_level"]
++      # The combined grid keeps its column across episodes. The mix map
++      # has no terrain_type, so this copy does not run for it.
++      if "terrain_type" in preserve:
++        reset_preserve = dict(
++            reset_state.info[f"{self._info_key}_preserve_info"]
++        )
++        reset_preserve["terrain_type"] = preserve["terrain_type"]
++        reset_preserve["terrain_level"] = level
++        reset_info = dict(reset_state.info)
++        reset_info[f"{self._info_key}_preserve_info"] = reset_preserve
++        reset_state = reset_state.replace(info=reset_info)
++      reset_state = jax.vmap(self.unwrapped.place_terrain_mix)(
++          reset_state, level, reset_key
++      )
++      reset_data = reset_state.data
++      reset_obs = reset_state.obs
++
+     def where_done(x, y):
+       done = state.done
+       if done.shape and done.shape[0] != x.shape[0]:
+@@ -241,6 +271,12 @@ class BraxAutoResetWrapper(Wrapper):
+       preserve_info_key = f'{self._info_key}_preserve_info'
+       if preserve_info_key in next_info:
+         next_info[preserve_info_key] = state.info[preserve_info_key]
++      # The reset info has a fresh episode. Keep the finished episode's
++      # bookkeeping so the training log can see the level and the reward.
++      if 'episode_done' in state.info:
++        next_info['episode_done'] = state.info['episode_done']
++      if 'episode_metrics' in state.info:
++        next_info['episode_metrics'] = state.info['episode_metrics']
+ 
+     next_info[done_count_key] += state.done.astype(int)
+     next_info[f'{self._info_key}_rng'] = reset_rng
+diff --git a/rss2025/mujoco_playground/config/locomotion_params.py b/rss2025/mujoco_playground/config/locomotion_params.py
+index 3b26590..8a97338 100644
+--- a/rss2025/mujoco_playground/config/locomotion_params.py
++++ b/rss2025/mujoco_playground/config/locomotion_params.py
+@@ -52,7 +52,12 @@ def brax_ppo_config(
+       num_resets_per_eval=10,
+   )
+ 
+-  if env_name in ("Go1JoystickFlatTerrain", "Go1JoystickRoughTerrain"):
++  if env_name in (
++      "Go1JoystickFlatTerrain",
++      "Go1JoystickRoughTerrain",
++      "Go1JoystickTerrainMix",
++      "Go1JoystickCombined",
++  ):
+     rl_config.num_timesteps = 200_000_000
+     rl_config.num_evals = 10
+     rl_config.network_factory = config_dict.create(
+@@ -61,6 +66,12 @@ def brax_ppo_config(
+         policy_obs_key="state",
+         value_obs_key="privileged_state",
+     )
++    # Brax calls env.reset between epochs when this is above 0. Combined.reset
++    # writes the curriculum level back to 0, so the level only survives if
++    # that reset is skipped. Episode ends still reset through the wrapper,
++    # which keeps the level. The other Go1 tasks keep the shared value of 10.
++    if env_name == "Go1JoystickCombined":
++      rl_config.num_resets_per_eval = 0
+ 
+   elif env_name in ("Go1Handstand", "Go1Footstand"):
+     rl_config.num_timesteps = 100_000_000
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/combined.py b/rss2025/mujoco_playground/_src/locomotion/go1/combined.py
+new file mode 100644
+index 0000000..b553c0a
+--- /dev/null
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/combined.py
+@@ -0,0 +1,470 @@
++# Copyright 2026 Google LLC
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     https://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Combined Go1 joystick: one shared tile grid and a real level curriculum.
++
++Go1JoystickTerrainMix is not this class. Its map and its reset stay as they are.
++"""
++
++import copy
++from typing import Any, Optional
++
++import jax
++import jax.numpy as jp
++from ml_collections import config_dict
++import mujoco
++from mujoco import mjx
++import numpy as np
++
++from mujoco_playground._src import mjx_env
++from mujoco_playground._src.locomotion.go1 import joystick as go1_joystick
++
++# 6 columns by 5 levels. Each tile is 4 m. The floor is 24 m by 20 m.
++_N_TYPES = 6
++_N_LEVELS = 5
++_TILE_M = 4.0
++_RES_M = 0.05
++_RX = _N_TYPES * _TILE_M / 2.0
++_RY = _N_LEVELS * _TILE_M / 2.0
++_NCOL = int(round(2.0 * _RX / _RES_M)) + 1
++_NROW = int(round(2.0 * _RY / _RES_M)) + 1
++_ELEV_M = 1.1
++_HALF_TILE = _TILE_M / 2.0
++_TREAD_M = 0.2
++_N_STEPS = 4
++_SPAWN_JITTER = 0.2
++# Flat top so the ±0.2 m jitter stays off the slope. 0.8 - 0.2 = 0.6 m of margin.
++_PLATFORM_HALF = 0.8
++# Stairs-up stands on the outer flat. 1.7 ± 0.2 stays in the flat ring (d > 1.4).
++_STAIR_UP_SPAWN_X = 1.7
++_SLOPE_DEG = (0.0, 6.25, 12.5, 18.75, 25.0)
++_ROUGH_AMP_M = (0.0, 0.0125, 0.025, 0.0375, 0.05)
++_STEP_M = (0.05, 0.075, 0.10, 0.125, 0.15)
++_TYPE_NAMES = ("flat", "slope", "rough", "stairs_up", "stairs_down", "blocks")
++# Eight blocks, kept off the center pad.
++_BLOCK_CENTERS = (
++    (1.2, 1.2),
++    (1.2, -1.2),
++    (-1.2, 1.2),
++    (-1.2, -1.2),
++    (1.4, 0.0),
++    (-1.4, 0.0),
++    (0.0, 1.4),
++    (0.0, -1.4),
++)
++_BLOCK_HALF = 0.15
++_PRESERVE = "AutoResetWrapper_preserve_info"
++# Run D stage 1, 26 Nov 2026. Off unless config_overrides sets stage1.
++# Run C leaves every switch on. Stage 1 keeps floor friction only.
++_STAGE1_DR = {
++    "dr_friction": True,
++    "dr_payload": False,
++    "dr_motor": False,
++    "dr_action_delay": False,
++    "dr_push": False,
++    "dr_mass": False,
++    "dr_com": False,
++    "dr_armature": False,
++    "dr_frictionloss": False,
++    "dr_qpos0": False,
++}
++
++
++def _build_height(nrow: int, ncol: int) -> np.ndarray:
++  """Fill the shared grid. Columns are types, rows are levels."""
++  if nrow != _NROW or ncol != _NCOL:
++    raise RuntimeError(f"Combined hfield is {nrow}x{ncol}, expected {_NROW}x{_NCOL}.")
++  xs = np.linspace(-_RX, _RX, ncol, dtype=np.float64)
++  ys = np.linspace(-_RY, _RY, nrow, dtype=np.float64)
++  x_grid, y_grid = np.meshgrid(xs, ys)
++  col = np.clip(np.floor((x_grid + _RX) / _TILE_M), 0, _N_TYPES - 1).astype(np.int32)
++  row = np.clip(np.floor((y_grid + _RY) / _TILE_M), 0, _N_LEVELS - 1).astype(np.int32)
++  cx = -_RX + (col + 0.5) * _TILE_M
++  cy = -_RY + (row + 0.5) * _TILE_M
++  local_x = x_grid - cx
++  local_y = y_grid - cy
++
++  slope_deg = np.asarray(_SLOPE_DEG, dtype=np.float64)[row]
++  rise = np.asarray(_STEP_M, dtype=np.float64)[row]
++  amp = np.asarray(_ROUGH_AMP_M, dtype=np.float64)[row]
++  # Square pyramid. d = 0 at the center, d = 2 at every tile edge.
++  # The edge is height 0, so the next tile meets it with no drop.
++  d = np.maximum(np.abs(local_x), np.abs(local_y))
++  face = np.clip((_HALF_TILE - d) / (_HALF_TILE - _PLATFORM_HALF), 0.0, 1.0)
++  peak = np.tan(np.deg2rad(slope_deg)) * (_HALF_TILE - _PLATFORM_HALF)
++  slope_h = peak * face
++  # Noise on the face only. It fades out at the edge and stays off the pad.
++  fade = np.clip((_HALF_TILE - d) / 0.25, 0.0, 1.0)
++  on_face = (d > _PLATFORM_HALF) & (d < _HALF_TILE)
++  phase = np.sin(x_grid * 17.0 + y_grid * 43.0)
++  unit = np.mod(phase, 1.0) * 2.0 - 1.0
++  rough_h = np.clip(slope_h + unit * amp * on_face * fade, 0.0, _ELEV_M)
++
++  # Four rises of 0.2 m outside a wide top pad. The rim past 1.4 m is ground.
++  stairs_h = np.zeros_like(d)
++  stairs_h = np.where(d <= 1.4, 1.0 * rise, stairs_h)
++  stairs_h = np.where(d <= 1.2, 2.0 * rise, stairs_h)
++  stairs_h = np.where(d <= 1.0, 3.0 * rise, stairs_h)
++  stairs_h = np.where(d <= 0.8, 4.0 * rise, stairs_h)
++
++  block_h = np.zeros_like(local_x)
++  for bx, by in _BLOCK_CENTERS:
++    inside = (np.abs(local_x - bx) <= _BLOCK_HALF) & (
++        np.abs(local_y - by) <= _BLOCK_HALF
++    )
++    block_h = np.where(inside, rise, block_h)
++
++  height = np.zeros_like(local_x)
++  height = np.where(col == 1, slope_h, height)
++  height = np.where(col == 2, rough_h, height)
++  height = np.where(col == 3, stairs_h, height)
++  height = np.where(col == 4, stairs_h, height)
++  height = np.where(col == 5, block_h, height)
++  height = np.clip(height, 0.0, _ELEV_M)
++  return height.astype(np.float32)
++
++
++def update_curriculum(
++    info: dict,
++    data: mjx.Data,
++    fell: jax.Array,
++    episode_length: int,
++    dt: float,
++    level_cap: int = _N_LEVELS - 1,
++) -> None:
++  """Promote once the robot has been 2 m from spawn. A later fall still counts.
++
++  Demote when that distance stays under half of (commanded speed × episode
++  time). Reaching 2 m wins over the demote. A promote at the cap draws a
++  random level of the same type, from 0 through the cap.
++  """
++  steps = info["steps"] if "steps" in info else jp.zeros(())
++  timeout = steps >= (episode_length - 1)
++  ending = fell | timeout
++  dist = jp.linalg.norm(data.qpos[0:2] - info["spawn_xy"])
++  max_dist = jp.maximum(info["max_dist"], dist)
++  info["max_dist"] = max_dist
++  speed = jp.linalg.norm(info["command"][0:2])
++  half = 0.5 * speed * (episode_length * dt)
++  promote = ending & (max_dist > _HALF_TILE)
++  demote = ending & (~promote) & (max_dist < half)
++  preserve = info[_PRESERVE]
++  level = preserve["terrain_level"]
++  cap = level_cap
++  info["rng"], key = jax.random.split(info["rng"])
++  jump = jax.random.randint(key, (), 0, cap + 1)
++  delta = promote.astype(jp.int32) - demote.astype(jp.int32)
++  updated = jp.clip(level + delta, 0, cap)
++  updated = jp.where(promote & (level >= cap), jump, updated)
++  preserve["terrain_level"] = jp.where(ending, updated, level)
++
++
++class Combined(go1_joystick.Joystick):
++  """Tile-grid joystick. Actor stays 48. Critic stays the privileged state."""
++
++  def __init__(
++      self,
++      config: config_dict.ConfigDict = go1_joystick.default_config(),
++      config_overrides: Optional[dict] = None,
++      task: str = "combined",
++  ):
++    del task
++    config = copy.deepcopy(config)
++    # Same contact budget the terrain mix uses. Kicks stay on unless stage 1.
++    config.naconmax = 8 * 8192
++    config.njmax = 12 + 48
++    config.pert_config.enable = True
++    # Run A, 26 Nov 2026. Combined only. Flat and the terrain mix keep
++    # the shared scales. yaw_rate was paying a standing robot for not
++    # spinning, and pose was paying it for holding the default stance.
++    config.reward_config.scales.yaw_rate = 0
++    config.reward_config.scales.pose = 0.1
++    config.stage1 = False
++    # Run E, 27 Nov 2026. Off unless the flag is set. The shared default
++    # stays 0.25, so Run B, Run C, and stage 1 are unchanged.
++    config.sharp_tracking = False
++    # Run F, 27 Nov 2026. Off unless the flag is set. Pose stays 0.1 and
++    # the yaw-rate weight stays 0, so Run C, Run E, and stage 1 are unchanged.
++    config.gait_fix = False
++    # Ramp, 27 Nov 2026. Defaults match today's Combined. A flag changes one.
++    config.full_joystick = False
++    config.level_cap = _N_LEVELS - 1
++    config.kick_max = float(config.pert_config.velocity_kick[1])
++    # Off unless the flag is set. Cap 0 still has 5 cm stairs and blocks.
++    config.flat_only = False
++    # Off unless the flag is set. flat_only already ends a drop off the map.
++    config.terminate_off_map = False
++    # Off unless the flag is set. About half the resets stand on the flat
++    # column. The rest stand on one of the other five tiles.
++    config.flat_tile_mix = False
++    for key in _STAGE1_DR:
++      setattr(config, key, True)
++    overrides = dict(config_overrides or {})
++    if bool(overrides.get("gait_fix", False)):
++      config.reward_config.scales.pose = 0.5
++      config.reward_config.scales.yaw_rate = -50
++      config.gait_fix = True
++    if bool(overrides.get("sharp_tracking", False)):
++      config.reward_config.tracking_sigma = 0.1
++      config.sharp_tracking = True
++    if bool(overrides.get("stage1", False)):
++      for key, value in _STAGE1_DR.items():
++        overrides.setdefault(key, value)
++      config.pert_config.enable = bool(overrides.get("dr_push", False))
++    elif "dr_push" in overrides:
++      config.pert_config.enable = bool(overrides["dr_push"])
++    if "full_joystick" in overrides:
++      config.full_joystick = bool(overrides["full_joystick"])
++    if "level_cap" in overrides:
++      cap = int(overrides["level_cap"])
++      if cap < 0 or cap >= _N_LEVELS:
++        raise ValueError(
++            f"level_cap must be 0 through {_N_LEVELS - 1}, got {cap}."
++        )
++      config.level_cap = cap
++    if "kick_max" in overrides:
++      kick_max = float(overrides["kick_max"])
++      if kick_max <= 0.0:
++        raise ValueError(f"kick_max must be positive, got {kick_max}.")
++      config.kick_max = kick_max
++      config.pert_config.velocity_kick = [0.0, kick_max]
++    if "dr_friction" in overrides:
++      config.dr_friction = bool(overrides["dr_friction"])
++    if "dr_action_delay" in overrides:
++      config.dr_action_delay = bool(overrides["dr_action_delay"])
++    if "flat_only" in overrides:
++      config.flat_only = bool(overrides["flat_only"])
++    if "terminate_off_map" in overrides:
++      config.terminate_off_map = bool(overrides["terminate_off_map"])
++    if "flat_tile_mix" in overrides:
++      config.flat_tile_mix = bool(overrides["flat_tile_mix"])
++    super().__init__(
++        task="combined",
++        config=config,
++        config_overrides=overrides,
++    )
++    self.needs_full_reset = True
++
++  def _prepare_mj_model(self, mj_model: mujoco.MjModel) -> None:
++    nrow = int(mj_model.hfield_nrow[0])
++    ncol = int(mj_model.hfield_ncol[0])
++    height = _build_height(nrow, ncol)
++    if bool(self._config.stage1) or bool(self._config.flat_only):
++      height = np.zeros_like(height)
++    elev = float(mj_model.hfield_size[0, 2])
++    if elev + 1e-6 < _ELEV_M:
++      raise RuntimeError(f"Combined hfield elevation {elev} is below {_ELEV_M}.")
++    if float(height.max()) > elev:
++      raise RuntimeError(
++          f"Terrain height {float(height.max()):.3f} m exceeds the hfield."
++      )
++    mj_model.hfield_data[:] = height.reshape(-1) / elev
++    self._height_m = jp.asarray(height)
++    self._nrow = nrow
++    self._ncol = ncol
++
++  def _terrain_z(self, x: jax.Array, y: jax.Array) -> jax.Array:
++    col = (x + _RX) / (2.0 * _RX) * (self._ncol - 1)
++    row = (y + _RY) / (2.0 * _RY) * (self._nrow - 1)
++    col_i = jp.clip(jp.rint(col), 0, self._ncol - 1).astype(jp.int32)
++    row_i = jp.clip(jp.rint(row), 0, self._nrow - 1).astype(jp.int32)
++    return self._height_m[row_i, col_i]
++
++  def _write_level_metrics(
++      self,
++      state: mjx_env.State,
++      level: jax.Array,
++      terrain_type: jax.Array,
++      fell: jax.Array,
++  ) -> None:
++    """Level of the tile this step was played on, plus a fall flag."""
++    level_f = jp.asarray(level, dtype=jp.float32)
++    type_id = jp.asarray(terrain_type, dtype=jp.int32)
++    state.metrics["terrain_level_per_step"] = level_f
++    state.metrics["termination_rate"] = jp.asarray(fell, dtype=jp.float32)
++    for i, name in enumerate(_TYPE_NAMES):
++      match = type_id == i
++      state.metrics[f"level_sum_{name}"] = jp.where(match, level_f, 0.0)
++      state.metrics[f"level_count_{name}"] = jp.where(match, 1.0, 0.0)
++
++  def place_terrain_mix(
++      self,
++      state: mjx_env.State,
++      level: jax.Array,
++      rng: jax.Array,
++      pinned: Optional[str] = None,
++  ) -> mjx_env.State:
++    """Stand on the tile for this type and level. The level changes the ground."""
++    del pinned
++    preserve = state.info[_PRESERVE]
++    terrain_type = preserve["terrain_type"]
++    level = jp.asarray(level, dtype=jp.int32)
++    rng, key = jax.random.split(rng)
++    jitter = jax.random.uniform(
++        key, (2,), minval=-_SPAWN_JITTER, maxval=_SPAWN_JITTER
++    )
++    center = jp.array([
++        -_RX + (terrain_type + 0.5) * _TILE_M,
++        -_RY + (level + 0.5) * _TILE_M,
++    ])
++    # Stairs up: outer flat, so the walk climbs the pyramid.
++    # Stairs down and the slopes: center pad. Down walks off the top.
++    local_x = jp.where(
++        terrain_type == 3,
++        jp.asarray(_STAIR_UP_SPAWN_X),
++        jp.asarray(0.0),
++    )
++    # flat_only used to stand on tile (0, 0), 2 m from the corner of the
++    # finite heightfield. A full-joystick command walks off that edge, and
++    # the body free-falls while still upright. Vertical speed then leaves
++    # the restored obs normalizer and the policy's loc blows up.
++    xy = jp.where(
++        bool(self._config.flat_only),
++        jitter,
++        center + jp.array([local_x, 0.0]) + jitter,
++    )
++    z = self._terrain_z(xy[0], xy[1]) + self._spawn_z
++    quat = jp.ones(4).at[1:].set(0).astype(state.data.qpos.dtype)
++    qpos = state.data.qpos.at[0:3].set(jp.array([xy[0], xy[1], z]))
++    qpos = qpos.at[3:7].set(quat)
++    qvel = jp.zeros_like(state.data.qvel)
++    data = mjx.forward(
++        self.mjx_model, state.data.replace(qpos=qpos, qvel=qvel)
++    )
++    state.info["terrain_type"] = terrain_type.astype(jp.int32)
++    state.info["terrain_level_spawn"] = level
++    state.info["spawn_xy"] = xy
++    state.info["tile_xy"] = center
++    state.info["max_dist"] = jp.zeros(())
++    state.info["rng"] = rng
++    self._write_level_metrics(state, level, terrain_type, jp.zeros(()))
++    obs = self._get_obs(data, state.info)
++    return state.replace(data=data, obs=obs)  # pyrefly: ignore[missing-attribute]
++
++  def reset(
++      self, rng: jax.Array, terrain_type: Optional[str] = None
++  ) -> mjx_env.State:
++    del terrain_type
++    state = super().reset(rng)
++    rng, type_key, delay_key = jax.random.split(state.info["rng"], 3)
++    state.info["rng"] = rng
++    if bool(self._config.flat_only):
++      terrain_type = jp.array(0, dtype=jp.int32)
++    elif bool(self._config.flat_tile_mix):
++      # About half the envs stay on the flat column. The other half draw
++      # one of the five terrain columns. Level still starts at 0.
++      on_flat = jax.random.bernoulli(type_key, 0.5)
++      rng, other_key = jax.random.split(rng)
++      state.info["rng"] = rng
++      other = jax.random.randint(other_key, (), 1, _N_TYPES)
++      terrain_type = jp.where(on_flat, jp.zeros((), dtype=jp.int32), other)
++    else:
++      terrain_type = jax.random.randint(type_key, (), 0, _N_TYPES)
++    state.info[_PRESERVE] = {
++        "terrain_level": jp.array(0, dtype=jp.int32),
++        "terrain_type": terrain_type,
++    }
++    if bool(self._config.dr_action_delay):
++      state.info["act_delay"] = jax.random.randint(delay_key, (), 0, 3)
++    else:
++      state.info["act_delay"] = jp.zeros((), dtype=jp.int32)
++    state.info["spawn_xy"] = jp.zeros(2)
++    state.info["tile_xy"] = jp.zeros(2)
++    state.info["max_dist"] = jp.zeros(())
++    # The parent reset draws vx in ±1.5, and it can be zero or backward.
++    # Replace it before the first observation is rebuilt.
++    rng, key, cmd_key = jax.random.split(state.info["rng"], 3)
++    state.info["rng"] = rng
++    if not bool(self._config.full_joystick):
++      state.info["command"] = self._forward_command(cmd_key)
++    return self.place_terrain_mix(state, jp.array(0, dtype=jp.int32), key)
++
++  def _forward_command(self, rng: jax.Array) -> jax.Array:
++    """Run C, 26 Nov 2026. vx is U(0.3, 1.0). vy and yaw stay 0.
++
++    JAX uniform is half-open, so vx is in [0.3, 1.0). The shared sampler
++    in joystick.py is unchanged and is not used for this env.
++    """
++    vx = jax.random.uniform(rng, (), minval=0.3, maxval=1.0)
++    return jp.array([vx, 0.0, 0.0], dtype=vx.dtype)
++
++  def sample_command(self, rng: jax.Array, x_k: jax.Array) -> jax.Array:
++    """Mid-episode resamples. The forward-only path ignores the old command."""
++    if bool(self._config.full_joystick):
++      return super().sample_command(rng, x_k)
++    del x_k
++    return self._forward_command(rng)
++
++  def _get_termination(self, data: mjx.Data) -> jax.Array:
++    """On a flat floor, end the episode once the base drops off the map.
++
++    The floor is a finite heightfield. Past the edge the up-vector stays
++    positive while the vertical speed grows without a bound. That speed is
++    outside the restored normalizer, and the warm start's KL explodes.
++    The default map does not use this. flat_only is off unless that flag is
++    set, and terminate_off_map is off unless its own flag is set.
++    """
++    fell = super()._get_termination(data)
++    if bool(self._config.flat_only) or bool(self._config.terminate_off_map):
++      fell = fell | (data.qpos[2] < 0.0)
++    return fell
++
++  def _get_reward(
++      self,
++      data: mjx.Data,
++      action: jax.Array,
++      info: dict[str, Any],
++      metrics: dict[str, Any],
++      done: jax.Array,
++      first_contact: jax.Array,
++      contact: jax.Array,
++  ) -> dict[str, jax.Array]:
++    """Feet clearance uses the same moving-command gate as feet slip."""
++    rewards = super()._get_reward(
++        data, action, info, metrics, done, first_contact, contact
++    )
++    moving = jp.linalg.norm(info["command"]) > 0.01
++    rewards["feet_clearance"] = rewards["feet_clearance"] * moving
++    return rewards
++
++  def _add_termination_after_clip(
++      self, state: mjx_env.State
++  ) -> mjx_env.State:
++    """Keep the fall penalty. The shared clip at 0 was erasing it."""
++    term = state.metrics["reward/termination"]
++    others = jp.zeros_like(term)
++    for key, value in state.metrics.items():
++      if key.startswith("reward/") and key != "reward/termination":
++        others = others + value
++    reward = jp.clip(others * self.dt, 0.0, 10000.0) + term * self.dt
++    return state.replace(reward=reward.astype(state.reward.dtype))
++
++  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:
++    state = super().step(state, action)
++    state = self._add_termination_after_clip(state)
++    fell = self._get_termination(state.data)
++    # Log the level this step was played on, before a promotion changes it.
++    level_now = state.info[_PRESERVE]["terrain_level"]
++    terrain_type = state.info["terrain_type"]
++    if not bool(self._config.stage1):
++      update_curriculum(
++        state.info,
++        state.data,
++        fell,
++        int(self._config.episode_length),
++        float(self.dt),
++        level_cap=int(self._config.level_cap),
++    )
++    self._write_level_metrics(state, level_now, terrain_type, fell)
++    return state
+diff --git a/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_combined.xml b/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_combined.xml
+new file mode 100644
+index 0000000..1d1bd42
+--- /dev/null
++++ b/rss2025/mujoco_playground/_src/locomotion/go1/xmls/scene_mjx_feetonly_combined.xml
+@@ -0,0 +1,42 @@
++<mujoco model="go1 feet only combined scene">
++  <include file="go1_mjx_feetonly.xml"/>
++
++  <statistic center="0 0 0.1" extent="0.8" meansize="0.04"/>
++
++  <visual>
++    <headlight diffuse=".8 .8 .8" ambient=".2 .2 .2" specular="1 1 1"/>
++    <rgba force="1 0 0 1"/>
++    <global azimuth="120" elevation="-20"/>
++    <map force="0.01"/>
++    <scale forcewidth="0.3" contactwidth="0.5" contactheight="0.2"/>
++    <quality shadowsize="8192"/>
++  </visual>
++
++  <asset>
++    <texture type="skybox" builtin="gradient" rgb1="1 1 1" rgb2="1 1 1" width="800" height="800"/>
++    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="1 1 1" rgb2="1 1 1" markrgb="0 0 0"
++      width="300" height="300"/>
++    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0"/>
++    <!-- One shared floor, 24 m by 20 m: 6 tiles by 5 levels, each 4 m.
++         Heights are filled in code. Elevation 1.1 m holds a 25 degree ramp. -->
++    <hfield name="terrain" nrow="401" ncol="481" size="12 10 1.1 0.1"/>
++  </asset>
++
++  <worldbody>
++    <geom name="floor" type="hfield" hfield="terrain" material="groundplane" contype="1" conaffinity="0" priority="1"
++      friction="0.6" condim="3"/>
++  </worldbody>
++
++  <include file="sensor_feet.xml"/>
++
++  <keyframe>
++    <key name="home" qpos="
++    0 0 0.278
++    1 0 0 0
++    0.1 0.9 -1.8
++    -0.1 0.9 -1.8
++    0.1 0.9 -1.8
++    -0.1 0.9 -1.8"
++      ctrl="0.1 0.9 -1.8 -0.1 0.9 -1.8 0.1 0.9 -1.8 -0.1 0.9 -1.8"/>
++  </keyframe>
++</mujoco>

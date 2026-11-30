@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [[ ! -f "$root/.deps/playground/.prepared" ]]; then
+  echo "Run scripts/setup-playground first." >&2
+  exit 1
+fi
+export PYTHONPATH="$root/src:$root/.deps/playground/rss2025"
+export GO1_CHECKPOINTS="${GO1_CHECKPOINTS:-$root/checkpoints}"
+module=$1
+shift
+if [[ -n ${GO1_PYTHON:-} ]]; then
+  exec "$GO1_PYTHON" -m "go1_locomotion.$module" "$@"
+fi
+extra=()
+if [[ -n ${GO1_UV_EXTRA:-} ]]; then extra=(--extra "$GO1_UV_EXTRA"); fi
+exec uv run --locked --project "$root" "${extra[@]}" python -m "go1_locomotion.$module" "$@"

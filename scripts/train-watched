@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run an explicitly approved training job with the full checkpoint watcher.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kind=${1:?Choose teacher or student}
+run_dir=$(realpath -m "${2:?Supply a new run directory}")
+shift 2
+case "$kind" in
+  teacher) module=training.train_teacher ;;
+  student) module=training.train_dagger ;;
+  *) echo "Expected teacher or student." >&2; exit 2 ;;
+esac
+export GO1_AC_ONLINE="${GO1_AC_ONLINE:-/sys/class/power_supply/ACAD/online}"
+[[ $(cat "$GO1_AC_ONLINE") == 1 ]] || { echo "Connect AC power first." >&2; exit 1; }
+for arg in "$@"; do
+  case "$arg" in
+    --logdir*|--num_envs*) echo "Use the launcher run directory and 256 environments." >&2; exit 2 ;;
+  esac
+done
+export GO1_WATCH_POLICY="$kind"
+export GO1_UV_EXTRA="${GO1_UV_EXTRA:-cuda}"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export JAX_DEFAULT_MATMUL_PRECISION=highest
+# Provision dependencies before starting either process or creating the logs.
+if [[ -z ${GO1_PYTHON:-} ]]; then
+  uv sync --locked --project "$root" --extra "$GO1_UV_EXTRA"
+  export GO1_PYTHON="$root/.venv/bin/python"
+fi
+mkdir "$run_dir"
+setsid nohup bash -c '
+  root=$1 run_dir=$2 module=$3
+  shift 3
+  (
+    while [[ ! -s "$run_dir/watch.log" ]]; do sleep 0.2; done
+    [[ $(cat "$GO1_AC_ONLINE") == 1 ]] || exit 1
+    exec env JAX_PLATFORMS=cuda,cpu "$root/scripts/run" "$module" --logdir "$run_dir" "$@"
+  ) >"$run_dir/train.log" 2>&1 &
+  trainer=$!
+  "$root/scripts/run" training.watch "$trainer" "$run_dir" >"$run_dir/watch.log" 2>&1 &
+  watcher=$!
+  printf "trainer %s\nwatcher %s\n" "$trainer" "$watcher" >"$run_dir/pids"
+  wait -n -p completed "$trainer" "$watcher"
+  if [[ ${completed:-} == "$watcher" ]]; then
+    kill -TERM "$trainer" 2>/dev/null || true
+    wait "$trainer"
+  else
+    wait "$watcher"
+  fi
+' go1-watched "$root" "$run_dir" "$module" "$@" >"$run_dir/launcher.log" 2>&1 </dev/null &
+echo "Run logs: $run_dir"

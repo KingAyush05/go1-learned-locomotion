@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+revision=66640404324ddfefd0223359a7b15974c22d6d63
+mkdir -p "$root/.deps"
+dest="$root/.deps/playground"
+if [[ -f "$dest/.prepared" ]]; then exit 0; fi
+temp=$(mktemp -d "$root/.deps/build.XXXXXXXX")
+trap 'rm -rf -- "$temp"' EXIT
+source_repo=${1:-"$temp/upstream"}
+if [[ $# == 0 ]]; then
+  git init -q "$source_repo"
+  git -C "$source_repo" fetch --depth=1 https://github.com/google-deepmind/mujoco_playground.git "$revision"
+fi
+mkdir "$temp/tree"
+git -C "$source_repo" archive "$revision" rss2025 | tar -x -C "$temp/tree"
+(cd "$temp/tree" && git apply "$root/compat/playground-go1.patch")
+touch "$temp/tree/.prepared"
+mv -T "$temp/tree" "$dest"
