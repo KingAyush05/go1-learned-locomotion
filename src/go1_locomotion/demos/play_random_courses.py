@@ -14,7 +14,7 @@ import mujoco.viewer
 import numpy as np
 
 
-def layout(base, seed):
+def layout(base, seed, *, with_parameters=False):
   rng = np.random.default_rng(seed)
   c = course.combined
   cells = round(c._TILE_M / c._RES_M)
@@ -43,6 +43,10 @@ def layout(base, seed):
     height[row, pos:pos+tile.shape[1]] = tile
     pos += tile.shape[1]-1
   summary = f"{' / '.join(order)}   {angle:.1f} deg   bumps {peak:.1f} cm   {count} x {rise} cm stairs"
+  if with_parameters:
+    parameters = dict(terrain_order="-".join(order), slope_deg=round(angle, 5),
+                      bump_peak_cm=round(peak, 5), stair_rise_cm=rise, stair_rises_per_side=count)
+    return height, pos*c._RES_M-c._RX, parameters
   return height, pos*c._RES_M-c._RX, summary
 
 

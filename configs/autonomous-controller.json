@@ -1,0 +1,17 @@
+{
+  "cruise_mps": 0.8,
+  "lookahead_m": 0.6,
+  "yaw_gain": 1.5,
+  "max_yaw_radps": 0.65,
+  "approach_gain": 1.4,
+  "goal_radius_m": 0.10,
+  "stop_mps": 0.1,
+  "hold_s": 0.5,
+  "upright_deg": 30,
+  "lane_half_width_m": 1.0,
+  "timeout_s": 40,
+  "approach_ki": 0.3,
+  "approach_kd": 0.18,
+  "integral_limit_ms": 0.4,
+  "pid_range_m": 0.6
+}
